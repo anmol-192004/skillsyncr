@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>SkillSyncr — Resume ↔ JD Matcher</title>
+  <style>
+    :root{--bg:#0b1020;--card:#121935;--muted:#8da0ffb0;--ink:#eaf0ff;--good:#7be495;--bad:#ff6b6b;--info:#8dd2ff}
+    *{box-sizing:border-box}
+    body{margin:0;background:linear-gradient(180deg,#0b1020,#0f1a3b 45%,#0b1020);color:var(--ink);font-family:system-ui,-apple-system,Segoe UI,Roboto,Inter,Arial,sans-serif}
+    header{padding:16px 12px;border-bottom:1px solid #ffffff18;position:sticky;top:0;background:#0b1020cc;backdrop-filter:blur(6px)}
+    .wrap{max-width:1100px;margin:0 auto;padding:16px}
+    h1{font-size:20px;margin:0}
+    .grid{display:grid;gap:14px;grid-template-columns:1fr}
+    @media(min-width:980px){.grid{grid-template-columns:1fr 1fr}}
+    .card{background:var(--card);border:1px solid #ffffff17;border-radius:14px;padding:12px}
+    .label{font-size:12px;color:var(--muted);margin:0 0 6px 2px}
+    textarea{width:100%;height:260px;border-radius:10px;background:#0c1430;color:var(--ink);border:1px solid #ffffff15;padding:10px;line-height:1.35;resize:vertical}
+    .btn{display:inline-flex;gap:8px;align-items:center;padding:10px 14px;border-radius:999px;border:1px solid #ffffff22;background:linear-gradient(180deg,#1e2a5a,#18234b);color:#fff;cursor:pointer}
+    .btn:disabled{opacity:.6;cursor:not-allowed}
+    .btn:active{transform:translateY(1px)}
+    .bar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:10px 0}
+    .metric{flex:1;min-width:180px;background:#0c1430;border:1px solid #ffffff15;border-radius:12px;padding:12px}
+    .metric h3{margin:0 0 6px;font-size:12px;color:var(--muted)}
+    .metric .val{font-size:22px;font-weight:700}
+    .pill{display:inline-block;padding:6px 10px;border-radius:999px;border:1px solid #ffffff22;background:#0d1533;font-size:13px;margin:4px 6px 0 0}
+    .good{border-color:#7be49566}
+    .bad{border-color:#ff6b6b66}
+    .info{border-color:#8dd2ff66}
+    ul{margin:6px 0 2px;padding-left:16px}
+    .tiny{font-size:12px;color:var(--muted)}
+    input[type="file"]{color:var(--ink)}
+  </style>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.min.js"></script>
+  <script>
+    
+    pdfjsLib.GlobalWorkerOptions.workerSrc =
+      "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.worker.min.js";
+  </script>
+
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.4.21/mammoth.browser.min.js"></script>
+</head>
+<body>
+  <header><div class="wrap"><h1>SkillSyncr — ATS Score Checker</h1></div></header>
+  <div class="wrap">
+    <div class="grid">
+      <div class="card">
+        <div class="label">Resume — paste text <i>or</i> upload file (.pdf/.docx/.txt)</div>
+        <div class="bar"><input type="file" id="resumeFile" accept=".pdf,.docx,.txt"/></div>
+        <textarea id="resume" placeholder="Paste resume text here..."></textarea>
+      </div>
+
+      <div class="card">
+        <div class="label">Job Description — paste text <i>or</i> upload file (.pdf/.docx/.txt)</div>
+        <div class="bar"><input type="file" id="jdFile" accept=".pdf,.docx,.txt"/></div>
+        <textarea id="jd" placeholder="Paste JD text here..."></textarea>
+      </div>
+    </div>
+
+    <div class="bar">
+      <button class="btn" id="scoreBtn">⚡ Score It</button>
+      <span class="tiny">ATS = 60% TF-IDF similarity + 40% JD-skill coverage (all client-side)</span>
+    </div>
+
+    <div id="results" class="card" style="display:none">
+      <div class="bar">
+        <div class="metric"><h3>ATS Score</h3><div id="ats" class="val">—</div></div>
+        <div class="metric"><h3>Similarity</h3><div id="sim" class="val">—</div></div>
+        <div class="metric"><h3>Skill Coverage</h3><div id="cov" class="val">—</div></div>
+      </div>
+
+      <div class="label">Matched skills</div>
+      <div id="matched"></div>
+
+      <div class="label" style="margin-top:12px">Missing skills (from JD)</div>
+      <div id="missing"></div>
+
+      <div class="label" style="margin-top:12px">Suggestions to close gaps</div>
+      <ul id="sugg"></ul>
+
+      <div class="label" style="margin-top:12px">Extra skills (in resume but not in JD)</div>
+      <div id="extra"></div>
+    </div>
+  </div>
+
+<script>
+/* Text utils + TF-IDF cosine */
+const STOP = new Set(['a','an','and','the','or','for','to','of','in','on','at','with','by','from','as','is','are','was','were','be','been','being','it','that','this','these','those','we','you','they','i','he','she','them','his','her','our','their','your','but','if','so','not','no','yes','can','will','would','could','should','than','then','about','into','over','under','after','before','also','may','might','etc']);
+function normalize(text){
+  return text.toLowerCase().replace(/[^a-z0-9 +#._-]/g,' ').replace(/[._-]/g,' ').replace(/\s+/g,' ').trim();
+}
+function tokenize(text){
+  const t = normalize(text).split(' ').filter(w=>w && !STOP.has(w));
+  const bi = [];
+  for(let i=0;i<t.length-1;i++){ if(!STOP.has(t[i]) && !STOP.has(t[i+1])) bi.push(t[i]+'_'+t[i+1]); }
+  return t.concat(bi); // unigrams + bigrams
+}
+function tf(tokens){
+  const m=new Map(); for(const tok of tokens){ m.set(tok,(m.get(tok)||0)+1); } return m;
+}
+function cosineSim(aText,bText){
+  const aTok=tokenize(aText), bTok=tokenize(bText);
+  const aTF=tf(aTok), bTF=tf(bTok);
+  const vocab=new Set([...aTF.keys(),...bTF.keys()]);
+  const N=2; let dot=0,na=0,nb=0;
+  for(const term of vocab){
+    const a=aTF.get(term)||0, b=bTF.get(term)||0;
+    const df=(a>0?1:0)+(b>0?1:0);
+    const idf=Math.log((N+1)/(df+1))+1; // smoothed idf
+    const at=a*idf, bt=b*idf;
+    dot+=at*bt; na+=at*at; nb+=bt*bt;
+  }
+  if(na===0||nb===0) return 0; return dot/(Math.sqrt(na)*Math.sqrt(nb));
+}
+
+/*  Skills vocab + synonyms + suggestions */
+const SKILL_VOCAB = new Set([
+  'python','numpy','pandas','matplotlib','seaborn',
+  'scikit learn','xgboost','lightgbm',
+  'logistic regression','linear regression','random forest','svm',
+  'k means','train test split','cross validation',
+  'sql','sqlite','mysql','postgresql','etl',
+  'html','css','javascript','react',
+  'streamlit','git','github'
+]);
+const SYNONYMS = new Map(Object.entries({
+  'sklearn':'scikit learn','js':'javascript','postgres':'postgresql',
+  'rf':'random forest','linreg':'linear regression','logreg':'logistic regression',
+  'kmeans':'k means','cv':'cross validation','tt split':'train test split'
+}));
+const SUGGESTIONS = new Map(Object.entries({
+  'xgboost':'Add a 3–5 line bullet on an XGBoost classification mini-project (e.g., churn or Kaggle Titanic).',
+  'scikit learn':'Mention train/test split, cross-validation, and 1-2 models via scikit-learn.',
+  'sql':'Include SELECT/JOIN/WHERE query bullets from a small dataset.',
+  'pandas':'Add a bullet with merge, groupby, fillna, pivot on real data.',
+  'numpy':'Note vectorized ops / broadcasting vs loops.',
+  'random forest':'Add feature importance from RandomForestClassifier.',
+  'svm':'Mention kernel choice + cross-val scores.',
+  'react':'Link a tiny React app (todo/search).',
+  'matplotlib':'Mention clean plots with labels/legends.',
+  'html':'Note semantic tags + responsiveness.',
+  'css':'Mention Flexbox/Grid layout.',
+  'javascript':'Add a small fetch()/DOM example.',
+  'github':'Link repo; mention branches/PRs.'
+}));
+function allCandidates(){ const all=new Set([...SKILL_VOCAB,...SYNONYMS.keys()]); return [...all].sort((a,b)=>b.length-a.length); }
+function canonical(term){ const n=term.trim(); return SYNONYMS.get(n)||n; }
+function extractSkills(raw){
+  const text=' '+normalize(raw)+' ';
+  const found=new Set();
+  for(const t of allCandidates()){
+    const needle=' '+normalize(t)+' ';
+    if(text.includes(needle)){
+      const canon=canonical(normalize(t));
+      if(SKILL_VOCAB.has(canon)) found.add(canon);
+    }
+  }
+  return found;
+}
+function skillGap(resume,jd){
+  const r=extractSkills(resume), j=extractSkills(jd);
+  const matched=new Set([...r].filter(x=>j.has(x)));
+  const missing=new Set([...j].filter(x=>!r.has(x)));
+  const extra  =new Set([...r].filter(x=>!j.has(x)));
+  return {matched,missing,extra};
+}
+function coverage(matchedCount,jdCount){ return jdCount===0?1: matchedCount/jdCount; }
+function atsScore(sim,cov){ const raw=100*(0.6*sim+0.4*cov); return Math.max(0,Math.min(100,Math.round(raw))); }
+function suggestionsFor(missing){
+  const list=[]; [...missing].sort().forEach(s=>list.push(SUGGESTIONS.get(s)||`Add a brief bullet or mini-project using ${s}.`)); return list;
+}
+
+/* File to text (PDF/DOCX/TXT)  */
+async function fileToText(file){
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+
+  if (ext === 'txt') {
+    return await file.text();
+  }
+
+  if (ext === 'pdf') {
+    try{
+      const buf = await file.arrayBuffer();
+     
+      const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buf) });
+      const pdf = await loadingTask.promise;
+      let out = '';
+      for (let p = 1; p <= pdf.numPages; p++) {
+        const page = await pdf.getPage(p);
+        const content = await page.getTextContent();
+        out += content.items.map(it => it.str).join(' ') + '\n';
+      }
+      return out;
+    }catch(e){
+      console.error('PDF parse error:', e);
+      throw e;
+    }
+  }
+
+  if (ext === 'docx') {
+    const buf = await file.arrayBuffer();
+    const res = await window.mammoth.extractRawText({ arrayBuffer: buf });
+    return (res && res.value) ? res.value : '';
+  }
+
+  return await file.text(); 
+}
+
+
+async function getTextFromInputs(textareaId, fileInputId){
+  const txt = (document.getElementById(textareaId).value || '').trim();
+  if (txt) return txt;
+  const fileEl = document.getElementById(fileInputId);
+  const f = fileEl && fileEl.files && fileEl.files[0];
+  if (f){ 
+    const t = await fileToText(f);
+    return (t || '').trim();
+  }
+  return '';
+}
+
+/* ---------- UI wiring ---------- */
+const $ = (id)=>document.getElementById(id);
+
+document.getElementById('scoreBtn').addEventListener('click', async ()=>{
+  const btn = $('scoreBtn');
+  btn.disabled = true; const prev = btn.textContent; btn.textContent = '⏳ Scoring...';
+
+  try{
+    const resume = await getTextFromInputs('resume','resumeFile');
+    const jd     = await getTextFromInputs('jd','jdFile');
+
+    if(!resume && !jd){
+      alert('Please provide Resume and JD (paste text or select files).');
+      $('results').style.display='none';
+      return;
+    }
+    if(!resume){ alert('Please provide Resume (text or file).'); $('results').style.display='none'; return; }
+    if(!jd){ alert('Please provide Job Description (text or file).'); $('results').style.display='none'; return; }
+
+    const sim=cosineSim(resume,jd);
+    const {matched,missing,extra}=skillGap(resume,jd);
+    const cov=coverage(matched.size, matched.size+missing.size);
+    const score=atsScore(sim,cov);
+
+    $('ats').textContent = `${score}/100`;
+    $('sim').textContent = sim.toFixed(2);
+    $('cov').textContent = `${Math.round(cov*100)}%`;
+    $('matched').innerHTML = pillList([...matched], 'good');
+    $('missing').innerHTML = pillList([...missing], 'bad');
+    $('extra').innerHTML   = pillList([...extra], 'info');
+
+    const sug = suggestionsFor(missing);
+    $('sugg').innerHTML = sug.length ? sug.map(s=>`<li>${escapeHtml(s)}</li>`).join('') : '<li>—</li>';
+
+    $('results').style.display='block';
+  } catch(err){
+    console.error(err);
+    alert('Something went wrong while processing. Try a different file or paste text.');
+    $('results').style.display='none';
+  } finally {
+    btn.disabled = false; btn.textContent = prev;
+  }
+});
+
+function pillList(arr, cls){
+  return arr.length ? arr.sort().map(s=>`<span class="pill ${cls}">${escapeHtml(s)}</span>`).join('') : '<span class="pill">—</span>';
+}
+function escapeHtml(s){
+  const map = { '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' };
+  return s.replace(/[&<>"']/g, ch => map[ch]);
+}
+</script>
+</body>
+</html>
